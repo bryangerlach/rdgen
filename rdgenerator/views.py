@@ -131,6 +131,9 @@ def generate_custom_client(params, full_url):
     themeSurfaceDark = _norm_hex_color(params.get('themeSurfaceDark', ''))
     themeMeColor = _norm_hex_color(params.get('themeMeColor', ''))
     passApproveMode = params.get('passApproveMode', 'password-click')
+    verificationMethod = params.get('verificationMethod') or 'use-both-passwords'
+    if verificationMethod not in ('use-temporary-password', 'use-permanent-password', 'use-both-passwords'):
+        verificationMethod = 'use-both-passwords'
     denyLan = params.get('denyLan', False)
     enableDirectIP = params.get('enableDirectIP', False)
     autoClose = params.get('autoClose', False)
@@ -256,7 +259,7 @@ def generate_custom_client(params, full_url):
         enableBlockingInput = enableRemoteModi = False
         enablePrinter = enableCamera = enableTerminal = False
 
-    default['verification-method'] = 'use-permanent-password' if permPass else 'use-both-passwords'
+    default['verification-method'] = verificationMethod
 
     override['access-mode'] = permissionsType
     override['enable-keyboard'] = 'Y' if enableKeyboard else 'N'
@@ -269,9 +272,12 @@ def generate_custom_client(params, full_url):
     override['enable-block-input'] = 'Y' if enableBlockingInput else 'N'
     override['allow-remote-config-modification'] = 'Y' if enableRemoteModi else 'N'
     override['direct-server'] = 'Y' if enableDirectIP else 'N'
-    # hide_cm() only returns true with approve-mode=password and a permanent
-    # password, so do not advertise the feature when it cannot work.
-    effective_hidecm = bool(hidecm and permPass)
+    # hide_cm() only returns true with approve-mode=password,
+    # verification-method=use-permanent-password and a permanent password, so do
+    # not advertise the feature when it cannot work.
+    effective_hidecm = bool(
+        hidecm and permPass and verificationMethod == 'use-permanent-password'
+    )
     override['approve-mode'] = 'password' if effective_hidecm else passApproveMode
     override['allow-hide-cm'] = 'Y' if effective_hidecm else 'N'
     override['allow-remove-wallpaper'] = 'Y' if removeWallpaper else 'N'

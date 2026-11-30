@@ -16,6 +16,7 @@ SETTINGS_CHOICES = ['settingsY', 'settingsN']
 THEME_CHOICES = ['light', 'dark', 'system']
 THEME_DORO_CHOICES = ['default', 'override']
 PASS_APPROVE_MODE_CHOICES = ['password', 'click', 'password-click']
+VERIFICATION_METHOD_CHOICES = ['use-temporary-password', 'use-permanent-password', 'use-both-passwords']
 PERMISSIONS_TYPE_CHOICES = ['custom', 'full', 'view']
 
 # Boolean fields
@@ -67,6 +68,7 @@ def validate_generate_params(data):
         'theme': (THEME_CHOICES, 'system'),
         'themeDorO': (THEME_DORO_CHOICES, 'default'),
         'passApproveMode': (PASS_APPROVE_MODE_CHOICES, 'password-click'),
+        'verificationMethod': (VERIFICATION_METHOD_CHOICES, 'use-both-passwords'),
         # permissionsDorO is no longer used: permissions are always written to
         # override-settings so they apply to existing installations.  The old
         # field is still accepted in incoming JSON and simply ignored.

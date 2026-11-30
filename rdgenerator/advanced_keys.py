@@ -94,7 +94,7 @@ ADVANCED_KEYS = [
     {'group': 'Security', 'key': 'verification-method',
      'values': 'use-temporary-password, use-permanent-password, use-both-passwords',
      'default': 'use-both-passwords', 'sample': 'use-permanent-password',
-     'hint': 'Which password types are allowed. Hide-CM forces permanent-only.',
+     'hint': 'Which password types are allowed. Hide-CM requires permanent-only.',
      'owned': 'Security'},
     {'group': 'Security', 'key': 'temporary-password-length', 'values': '6, 8, 10',
      'default': '6', 'sample': '8', 'hint': 'Length of the one-time password.'},

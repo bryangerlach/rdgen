@@ -79,6 +79,22 @@ class ThemeColorValidationTests(SimpleTestCase):
         self.assertEqual(_norm_hex_color(''), '')
         self.assertEqual(_norm_hex_color('nope'), '')
 
+    def test_verification_method_defaults_to_both(self):
+        form = self._form()
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data['verificationMethod'], 'use-both-passwords')
+
+    def test_verification_method_accepts_one_time(self):
+        form = self._form(verificationMethod='use-temporary-password')
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.cleaned_data['verificationMethod'], 'use-temporary-password')
+
+    def test_api_verification_method_defaults_to_both(self):
+        cleaned, errors = validate_generate_params(dict(self.base))
+        self.assertEqual(errors, {})
+        self.assertEqual(cleaned['verificationMethod'], 'use-both-passwords')
+
 
 class GetFullUrlTests(SimpleTestCase):
     def setUp(self):
@@ -135,6 +151,9 @@ class GeneratorViewTests(TestCase):
             secrets = json.loads(zf.read('secrets.json'))
         custom = json.loads(base64.b64decode(secrets['custom']))
         self.assertEqual(custom['override-settings']['hide-powered-by-me'], 'Y')
+        self.assertEqual(
+            custom['default-settings']['verification-method'],
+            'use-both-passwords')
 
 
 class AdvancedKeysCatalogTests(SimpleTestCase):

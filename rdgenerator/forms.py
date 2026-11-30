@@ -93,6 +93,7 @@ class GenerateForm(forms.Form):
 
     #Security
     passApproveMode = forms.ChoiceField(choices=[('password','Accept sessions via password'),('click','Accept sessions via click'),('password-click','Accepts sessions via both')],initial='password-click')
+    verificationMethod = forms.ChoiceField(choices=[('use-permanent-password','Use permanent password only'),('use-both-passwords','Use both passwords'),('use-temporary-password','Use one-time password')],initial='use-both-passwords', required=False)
     permanentPassword = forms.CharField(widget=forms.PasswordInput(), required=False)
     #runasadmin = forms.ChoiceField(choices=[('false','No'),('true','Yes')], initial='false')
     denyLan = forms.BooleanField(initial=False, required=False)
@@ -165,6 +166,9 @@ class GenerateForm(forms.Form):
 
     def clean_compname(self):
         return self._reject_unsafe_name_chars('compname')
+
+    def clean_verificationMethod(self):
+        return self.cleaned_data.get('verificationMethod') or 'use-both-passwords'
 
     def _clean_hex_color(self, field):
         """Accept #RRGGBB or RRGGBB; return canonical #RRGGBB or ''."""
