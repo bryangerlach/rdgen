@@ -817,6 +817,8 @@
             <div class="section section--wide" id="advanced-settings">
                 <h2><i class="fas fa-cog"></i> Other &amp; advanced settings</h2>
                     <label for="{{ form.removeWallpaper.id_for_label }}">{{ form.removeWallpaper }} Remove wallpaper during incoming sessions</label><br>
+                    <label for="{{ form.allowDrmCapture.id_for_label }}">{{ form.allowDrmCapture }} Allow DRM screen capture (Linux/Wayland)</label>
+                    <p class="theme-live-hint" id="{{ form.allowDrmCapture.auto_id }}_helptext">{{ form.allowDrmCapture.help_text }}</p>
                     <p class="theme-live-hint">
                         Official RustDesk <code>key=value</code> lines.
                         <strong>Default</strong> = first-run value, the user can still change it if Settings stay allowed.

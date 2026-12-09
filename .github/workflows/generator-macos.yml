@@ -65,7 +65,7 @@ jobs:
         job:
           - {
               target: x86_64-apple-darwin,
-              os: macos-15-intel, #macos-latest or macos-14 use M1 now, https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners/about-github-hosted-runners#:~:text=14%20GB-,macos%2Dlatest%20or%20macos%2D14,-The%20macos%2Dlatestlabel
+              os: macos-26-intel, #macos-latest or macos-14 use M1 now, https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners/about-github-hosted-runners#:~:text=14%20GB-,macos%2Dlatest%20or%20macos%2D14,-The%20macos%2Dlatestlabel
               extra-build-args: "",
               extra-cargo-features: "",
               arch: x86_64,
@@ -73,7 +73,7 @@ jobs:
             }
           - {
               target: aarch64-apple-darwin,
-              os: macos-15,
+              os: macos-26,
               # extra-build-args: "--disable-flutter-texture-render", # disable this for mac, because we see a lot of users reporting flickering both on arm and x64, and we can not confirm if texture rendering has better performance if htere is no vram, https://github.com/rustdesk/rustdesk/issues/6296
               extra-build-args: "--screencapturekit",
               extra-cargo-features: ",screencapturekit",
@@ -370,7 +370,14 @@ jobs:
             -H "User-Agent: Mozilla/5.0" \
             "${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}&uuid=${{ env.iconlink_uuid }}" \
             -o ./res/icon.png || wget --no-check-certificate -O ./res/icon.png "${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}&uuid=${{ env.iconlink_uuid }}"
-            
+
+          # flutter_launcher_icons 0.13.1 (package:image 4.x) throws a
+          # RangeError while decoding indexed-colour PNGs (issue #615), which
+          # simple logos often are. Normalise to 8-bit RGBA before any launcher
+          # icon is generated from it.
+          magick ./res/icon.png -background none -alpha on PNG32:./res/icon.rgba.png
+          mv ./res/icon.rgba.png ./res/icon.png
+
           # Backup existing files (if they exist)
           [ -f "./res/32x32.png" ] && mv ./res/32x32.png ./res/32x32.png.bak
           [ -f "./res/64x64.png" ] && mv ./res/64x64.png ./res/64x64.png.bak
@@ -405,7 +412,9 @@ jobs:
           magick ./res/icon.png -resize 1024x1024 "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png"
 
           # Create macOS specific icons
-          magick ./res/icon.png -resize 128x128 ./res/mac-icon.png
+          # PNG32: keeps this truecolor RGBA: flutter_launcher_icons 0.13.1
+          # crashes on indexed PNGs, and ImageMagick writes a palette by default.
+          magick ./res/icon.png -resize 128x128 PNG32:./res/mac-icon.png
           
           # Create dark mode tray icon (optimized for macOS menu bar)
           magick ./res/icon.png -resize 22x22 -colorspace gray -alpha set -background none -channel A -evaluate set 100% ./res/mac-tray-dark-x2.png

@@ -143,6 +143,19 @@ jobs:
           repository: rustdesk/rustdesk
           submodules: recursive
 
+      # RustDesk 1.5.4+ compiles DRM capture into every Linux Flutter build
+      # and bundles libdrmtap in the stock package (build.py grew --no-drm and
+      # build_libdrmtap_so; the old opt-in --drm variant is gone). Older tags
+      # keep the stock feature list: they have no DRM to bundle.
+      - name: Detect DRM support
+        shell: bash
+        run: |
+          if grep -q -- "--no-drm" build.py && grep -q "build_libdrmtap_so" build.py; then
+            echo "DRM_IN_STOCK_BUILD=true" >> "$GITHUB_ENV"
+          else
+            echo "DRM_IN_STOCK_BUILD=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Set custom app version
         continue-on-error: true
         if: ${{ inputs.app_version != '' }}
@@ -266,6 +279,16 @@ jobs:
             mv ./res/icon.png ./res/icon.png.bak
             mv ./res/tray-icon.ico ./res/tray-icon.ico.bak
             wget -O ./res/icon.png ${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}"&"uuid=${{ env.iconlink_uuid }}
+            # flutter_launcher_icons 0.13.1 (package:image 4.x) throws a
+            # RangeError while decoding indexed-colour PNGs (issue #615), which
+            # simple logos often are. Normalise to 8-bit RGBA before any
+            # launcher icon is generated from it.
+            convert ./res/icon.png -background none -alpha on PNG32:./res/icon.rgba.png
+            mv ./res/icon.rgba.png ./res/icon.png
+            # flutter_launcher_icons also generates the macOS set from the stock
+            # res/mac-icon.png, which is an indexed PNG too.
+            convert ./res/mac-icon.png -background none -alpha on PNG32:./res/mac-icon.rgba.png
+            mv ./res/mac-icon.rgba.png ./res/mac-icon.png
             mv ./res/32x32.png ./res/32x32.png.bak
             mv ./res/64x64.png ./res/64x64.png.bak
             mv ./res/128x128.png ./res/128x128.png.bak
@@ -456,6 +479,24 @@ jobs:
           name: bridge-artifact
           path: ./
 
+      # The ubuntu18.04 packaging container's meson is too old to build
+      # libdrmtap, so build it here from the pin in build.py and hand the .so to
+      # the container via DRMTAP_PREBUILT_DIR, as upstream flutter-build.yml does.
+      - name: Build libdrmtap
+        if: env.DRM_IN_STOCK_BUILD == 'true'
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config \
+            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
+          python3 - <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("b", "build.py")
+          b = importlib.util.module_from_spec(spec)
+          sys.argv = ["build.py"]
+          spec.loader.exec_module(b)
+          print(f"::notice::built {b.build_libdrmtap_so()}")
+          PY
+        shell: bash
+
       - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8
         name: Build rustdesk
         id: vcpkg
@@ -533,6 +574,22 @@ jobs:
             # start build
             pushd /workspace
             export VCPKG_ROOT=/opt/artifacts/vcpkg
+            if [[ "${{ env.DRM_IN_STOCK_BUILD }}" == "true" ]]; then
+              # 1.5.4+ builds DRM capture into the stock package. Ask build.py
+              # for the feature list so the cargo line and the packaging step
+              # that bundles libdrmtap cannot drift apart.
+              FEATURES=$(python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --print-features)
+              export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
+              for want in drm drm-wake; do
+                case ",$FEATURES," in
+                  *",$want,"*) ;;
+                  *) echo "::error::build.py returned no '$want' feature: $FEATURES"; exit 1 ;;
+                esac
+              done
+            else
+              FEATURES="hwcodec,flutter,unix-file-copy-paste"
+            fi
+            echo "cargo features: $FEATURES"
             if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
               export JOBS="--jobs 3"
             else
@@ -545,7 +602,7 @@ jobs:
             sed -ie 's|\({home}/{p}/{app_name0}2\?.toml\)|\\"\1\\"|g' src/platform/linux.rs
             sed -ie 's|\(/root/{p}/\)|\\"\1\\"|g' src/platform/linux.rs
 
-            cargo build --lib $JOBS --features hwcodec,flutter,unix-file-copy-paste --release
+            cargo build --lib $JOBS --features "$FEATURES" --release
             rm -rf target/release/deps target/release/build
             rm -rf ~/.cargo
 
@@ -669,6 +726,10 @@ jobs:
                   sed -ie '/\${\?HBB}\?/!{/\(^Name:\|\/usr\|\/etc\|systemctl\)/s|rustdesk|${{ env.appname }}|g}' "$file"
                   sed -ie '/\${\?HBB}\?/{/^install/s|\(\/usr\/.*\/\)rustdesk|\1${{ env.appname }}|g}' "$file"
                   sed -ie '/\${\?HBB}\?/{/^mkdir/s|rustdesk|${{ env.appname }}|g}' "$file"
+                  # libdrmtap is dlopen-ed from the absolute /usr/lib/rustdesk
+                  # path compiled into librustdesk.so, so that directory must
+                  # stay unrenamed even on a white-labelled package.
+                  sed -ie "s|/usr/lib/${{ env.appname }}|/usr/lib/rustdesk|g" "$file"
                   for extension in ".desktop" "-link.desktop" ".service"; do
                     sed -ie "/^%files$/i\mv %{buildroot}/usr/share/${{ env.appname }}/files/rustdesk$extension %{buildroot}/usr/share/${{ env.appname }}/files/${{ env.appname }}$extension" "$file"
                     sed -ie "/^%files$/i\sed -ie 's|RustDesk|${{ env.appname }}|g' %{buildroot}/usr/share/${{ env.appname }}/files/${{ env.appname }}$extension" "$file"
@@ -739,6 +800,41 @@ jobs:
                 mv "$name" /workspace/output/"${{ env.filename }}-suse-${{ matrix.job.arch }}.rpm"
             done
 
+            # The specs install libdrmtap only when DRMTAP_PREBUILT_DIR (or the
+            # pinned checkout) has it, so verify both rpms carry it.
+            if [[ "${{ env.DRM_IN_STOCK_BUILD }}" == "true" ]]; then
+              for name in /workspace/output/*.rpm; do
+                if ! rpm -qlp "$name" | grep -qx /usr/lib/rustdesk/libdrmtap.so.0; then
+                  echo "::error::$name has no /usr/lib/rustdesk/libdrmtap.so.0"
+                  exit 1
+                fi
+              done
+            fi
+
+      # build.py can exit 0 on some inner failures, so check the artifact rather
+      # than the status: the deb must carry libdrmtap and a binary that dlopens it.
+      - name: Check the deb carries libdrmtap
+        if: env.DRM_IN_STOCK_BUILD == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="output/${{ env.filename }}-${{ matrix.job.arch }}.deb"
+          contents="$(dpkg-deb -c "$deb")"
+          if [[ ! "$contents" =~ usr/lib/rustdesk/libdrmtap\.so\.0\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::$deb has no versioned libdrmtap.so.0.x.y"
+            exit 1
+          fi
+          if [[ "$contents" != *"usr/lib/rustdesk/libdrmtap.so.0 ->"* ]]; then
+            echo "::error::$deb has no libdrmtap.so.0 soname symlink"
+            exit 1
+          fi
+          rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
+          lib="$(find /tmp/deb -type f -name librustdesk.so -print -quit)"
+          if [ -z "$lib" ] || ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 "$lib"; then
+            echo "::error::$deb was not built with the drm feature"
+            exit 1
+          fi
+
       # only x86_64 for arch since we can not find newest arm64 docker image to build
       # old arch image does not make sense for arch since it is "arch" which always update to date
       # and failed to makepkg arm64 on x86_64
@@ -808,604 +904,6 @@ jobs:
         with:
           name: ${{ env.filename }}-${{ matrix.job.arch }}.deb
           path: ./output/${{ env.filename }}-${{ matrix.job.arch }}.deb
-
-  build-rustdesk-linux-drm:
-    needs: [generate-bridge-linux, setup]
-    name: build rustdesk linux drm x86_64
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
-        
-      - uses: actions/download-artifact@v8
-        with:
-          name: encrypted-secrets-zip
-
-      - name: Load Secrets
-        uses: ./.github/actions/decrypt-secrets
-        with:
-          zip_password: ${{ secrets.ZIP_PASSWORD }}
-
-      - name: Export GitHub Actions cache environment variables
-        uses: actions/github-script@v9
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-
-      - name: Set rdgen value
-        if: ${{ env.rdgen == 'true' }}
-        run: |
-          echo "STATUS_URL=${{ secrets.GENURL }}/updategh" >> $GITHUB_ENV
-
-      - name: Set rdgen value
-        if: ${{ env.rdgen == 'false' }}
-        run: |
-          echo "STATUS_URL=${{ env.apiServer }}/api/updategh" >> $GITHUB_ENV
-
-      - name: Maximize build space
-        run: |
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /usr/share/dotnet
-          sudo apt-get update -y
-          sudo apt-get install -y nasm qemu-user-static
-      
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y imagemagick
-
-      - name: Checkout source code
-        if: ${{ env.VERSION != 'master' }}
-        uses: actions/checkout@v7
-        with:
-          repository: rustdesk/rustdesk
-          ref: refs/tags/${{ env.VERSION }}
-          submodules: recursive
-
-      - name: Checkout source code
-        if: ${{ env.VERSION == 'master' }}
-        uses: actions/checkout@v7
-        with:
-          repository: rustdesk/rustdesk
-          submodules: recursive
-
-      - name: Set custom app version
-        continue-on-error: true
-        if: ${{ inputs.app_version != '' }}
-        shell: bash
-        run: |
-          sed -i -e 's|^version = ".*"|version = "${{ inputs.app_version }}"|' ./Cargo.toml
-          sed -i '/name = "rustdesk"/ {n; s/version = ".*"/version = "${{ inputs.app_version }}"/}' ./Cargo.lock
-          grep '^version = ' ./Cargo.toml
-
-      - name: Apply allow_custom_update patch
-        continue-on-error: true
-        if: ${{ env.update_public_key != '' }}
-        shell: bash
-        run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
-          python3 allow_custom_update.py \
-            --rustdesk-root . \
-            --update-url "${{ env.downloadLink}}/api/version/latest" \
-            --ed25519-public-key "${{ env.update_public_key }}"
-
-      - name: Set Swap Space
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 12
-
-      - name: Free Space
-        run: |
-          df -h
-          free -m
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-          targets: x86_64-unknown-linux-gnu
-          components: "rustfmt"
-
-      - name: Save Rust toolchain version
-        run: |
-          RUST_TOOLCHAIN_VERSION=$(cargo --version | awk '{print $2}')
-          echo "RUST_TOOLCHAIN_VERSION=$RUST_TOOLCHAIN_VERSION" >> $GITHUB_ENV
-
-      - name: Disable rust bridge build
-        run: |
-          # only build cdylib
-          sed -i "s/\[\"cdylib\", \"staticlib\", \"rlib\"\]/\[\"cdylib\"\]/g" Cargo.toml
-
-      - name: Restore bridge files
-        uses: actions/download-artifact@master
-        with:
-          name: bridge-artifact
-          path: ./
-
-      - name: Restore vcpkg installed cache
-        uses: actions/cache@v6
-        with:
-          path: /opt/artifacts/vcpkg/installed
-          key: vcpkg-linux-${{ env.VCPKG_COMMIT_ID }}-x64-linux
-          restore-keys: |
-            vcpkg-linux-${{ env.VCPKG_COMMIT_ID }}-
-
-      - name: Setup vcpkg
-        uses: lukka/run-vcpkg@v11
-        with:
-          vcpkgDirectory: /opt/artifacts/vcpkg
-          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
-
-      - name: Install vcpkg dependencies
-        run: |
-          sudo apt install -y libva-dev && apt show libva-dev
-          if ! $VCPKG_ROOT/vcpkg \
-            install \
-            --triplet x64-linux \
-            --x-install-root="$VCPKG_ROOT/installed"; then
-            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
-              echo "$_1:"
-              echo "======"
-              cat "$_1"
-              echo "======"
-              echo ""
-            done
-            exit 1
-          fi
-          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-x64-linux-rel-out.log" || true
-        shell: bash
-
-      - name: Save vcpkg installed cache
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        with:
-          path: /opt/artifacts/vcpkg/installed
-          key: vcpkg-linux-${{ env.VCPKG_COMMIT_ID }}-x64-linux
-
-      - name: Build libdrmtap
-        run: |
-          sudo apt-get install -y meson ninja-build pkg-config \
-            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
-          python3 - <<'PY'
-          import importlib.util, sys
-          spec = importlib.util.spec_from_file_location("b", "build.py")
-          b = importlib.util.module_from_spec(spec)
-          sys.argv = ["build.py"]
-          spec.loader.exec_module(b)
-          print(f"::notice::built {b.build_libdrmtap_so()}")
-          PY
-        shell: bash
-
-      - name: icon stuff
-        if: ${{ env.iconlink_url != 'false' }}
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 5
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: bash
-          command: |
-            mv ./res/icon.ico ./res/icon.ico.bak
-            mv ./res/icon.png ./res/icon.png.bak
-            mv ./res/tray-icon.ico ./res/tray-icon.ico.bak
-            wget -O ./res/icon.png ${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}"&"uuid=${{ env.iconlink_uuid }}
-            mv ./res/32x32.png ./res/32x32.png.bak
-            mv ./res/64x64.png ./res/64x64.png.bak
-            mv ./res/128x128.png ./res/128x128.png.bak
-            mv ./res/128x128@2x.png ./res/128x128@2x.png.bak
-            convert ./res/icon.png -define icon:auto-resize=256,64,48,32,16 ./res/icon.ico
-            convert ./res/icon.png -define icon:auto-resize=256,64,48,32,16 ./res/tray-icon.ico
-            cp ./res/icon.ico ./res/tray-icon.ico
-            convert ./res/icon.png -resize 32x32 ./res/32x32.png
-            convert ./res/icon.png -resize 64x64 ./res/64x64.png
-            convert ./res/icon.png -resize 128x128 ./res/128x128.png
-            convert ./res/128x128.png -resize 200% ./res/128x128@2x.png
-
-      - name: change appname to custom
-        if: env.appname != 'rustdesk'
-        continue-on-error: true
-        shell: bash
-        run: |
-          sed -i -e 's|description = "RustDesk Remote Desktop"|description = "${{ env.appname }}"|' ./Cargo.toml
-          sed -i -e 's|ProductName = "RustDesk"|ProductName = "${{ env.appname }}"|' ./Cargo.toml
-          sed -i -e 's|FileDescription = "RustDesk Remote Desktop"|FileDescription = "${{ env.appname }}"|' ./Cargo.toml
-          sed -i -e 's|OriginalFilename = "rustdesk.exe"|OriginalFilename = "${{ env.appname }}.exe"|' ./Cargo.toml
-          sed -i -e 's|description = "RustDesk Remote Desktop"|description = "${{ env.appname }}"|' ./libs/portable/Cargo.toml
-          sed -i -e 's|ProductName = "RustDesk"|ProductName = "${{ env.appname }}"|' ./libs/portable/Cargo.toml
-          sed -i -e 's|FileDescription = "RustDesk Remote Desktop"|FileDescription = "${{ env.appname }}"|' ./libs/portable/Cargo.toml
-          sed -i -e 's|OriginalFilename = "rustdesk.exe"|OriginalFilename = "${{ env.appname }}.exe"|' ./libs/portable/Cargo.toml
-          sed -i -e 's|const APP_PREFIX: \&str = "rustdesk";|const APP_PREFIX: \&str = "${{ env.appname }}";|' ./libs/portable/src/main.rs
-          find ./src/lang -name "*.rs" -exec sed -i -e 's|RustDesk|${{ env.appname }}|' {} \;
-
-      - name: change company name
-        if: env.compname != 'Purslane Ltd'
-        continue-on-error: true
-        shell: bash
-        run: |
-          sed -i -e 's|Purslane Tech Pte. Ltd.|${{ env.compname }}|' ./flutter/lib/desktop/pages/desktop_setting_page.dart
-          sed -i -e 's|Purslane Tech Pte. Ltd.|${{ env.compname }}|' ./Cargo.toml
-          sed -i -e 's|Purslane Tech Pte. Ltd.|${{ env.compname }}|' ./libs/portable/Cargo.toml
-          sed -i -e 's|Purslane Tech Pte. Ltd.|${{ env.compname }}|' ./src/ui/index.tis
-          sed -i -e 's|Purslane Tech Pte. Ltd.|${{ env.compname }}|' ./src/main.rs
-          sed -i -e 's|Purslane Ltd.|${{ env.compname }}|' ./flutter/lib/desktop/pages/desktop_setting_page.dart
-          sed -i -e 's|Purslane Ltd.|${{ env.compname }}|' ./Cargo.toml
-          sed -i -e 's|Purslane Ltd.|${{ env.compname }}|' ./libs/portable/Cargo.toml
-          sed -i -e 's|Purslane Ltd.|${{ env.compname }}|' ./src/ui/index.tis
-          sed -i -e 's|Purslane Ltd|${{ env.compname }}|' ./src/main.rs
-          
-      - name: set server, serverPort, key, and apiserver
-        continue-on-error: true
-        shell: bash
-        env:
-          SERVER_DOMAIN: ${{ env.server }}
-          SERVER_PORT_INPUT: ${{ env.serverPort }}
-          SERVER_KEY: ${{ env.key }}
-          API_SERVER: ${{ env.apiServer }}
-        run: |
-          # Pass secrets via bash env vars to avoid quoting issues
-          if [ ! -f "./libs/hbb_common/src/config.rs" ]; then
-            echo "Error: config.rs not found!"
-            exit 1
-          fi
-          if [ ! -f "./src/common.rs" ]; then
-            echo "Error: common.rs not found!"
-            exit 1
-          fi
-
-          # Port must be a number; views.py defaults it to 21116
-          if ! [[ "$SERVER_PORT_INPUT" =~ ^[0-9]+$ ]]; then
-            echo "Error: serverPort must be a number, got: '$SERVER_PORT_INPUT'"
-            exit 1
-          fi
-
-          # Derive the port block from the rendezvous port
-          # (defaults 21116/21117/21118/21119)
-          SERVER_PORT=$SERVER_PORT_INPUT
-          RELAY_PORT=$((SERVER_PORT + 1))
-          WS_RENDEZVOUS_PORT=$((RELAY_PORT + 1))
-          WS_RELAY_PORT=$((WS_RENDEZVOUS_PORT + 1))
-
-          echo "Setting server: $SERVER_DOMAIN"
-          echo "Setting ports: $SERVER_PORT, $RELAY_PORT, $WS_RENDEZVOUS_PORT, $WS_RELAY_PORT"
-
-          sed -i -e "s|rs-ny.rustdesk.com|$SERVER_DOMAIN|" ./libs/hbb_common/src/config.rs
-
-          # Match on numeric value so the step is independent of defaults
-          sed -i -e "s|pub const RENDEZVOUS_PORT: i32 = [0-9][0-9]*;|pub const RENDEZVOUS_PORT: i32 = $SERVER_PORT;|" ./libs/hbb_common/src/config.rs
-          sed -i -e "s|pub const RELAY_PORT: i32 = [0-9][0-9]*;|pub const RELAY_PORT: i32 = $RELAY_PORT;|" ./libs/hbb_common/src/config.rs
-          sed -i -e "s|pub const WS_RENDEZVOUS_PORT: i32 = [0-9][0-9]*;|pub const WS_RENDEZVOUS_PORT: i32 = $WS_RENDEZVOUS_PORT;|" ./libs/hbb_common/src/config.rs
-          sed -i -e "s|pub const WS_RELAY_PORT: i32 = [0-9][0-9]*;|pub const WS_RELAY_PORT: i32 = $WS_RELAY_PORT;|" ./libs/hbb_common/src/config.rs
-
-          sed -i -e "s|OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=|$SERVER_KEY|" ./libs/hbb_common/src/config.rs
-          sed -i -e "s|https://admin.rustdesk.com|$API_SERVER|" ./src/common.rs
-
-          echo "=== Verification ==="
-          grep -nE "RENDEZVOUS_PORT|RELAY_PORT|WS_" ./libs/hbb_common/src/config.rs
-
-      - name: allow custom.txt
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 5
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: bash
-          command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allowCustom.py
-            python allowCustom.py
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/forcePresetPassword.py
-            python forcePresetPassword.py
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff
-            git apply removeSetupServerTip.diff
-            echo -n '${{ env.custom }}' > ./custom_.txt
-
-      - name: apply theme colors
-        shell: bash
-        run: |
-          wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/themeColors.py
-          python themeColors.py
-          
-      - name: change url to custom
-        if: env.urlLink != 'https://rustdesk.com'
-        continue-on-error: true
-        shell: bash
-        run: |  
-          sed -i -e 's|Homepage: https://rustdesk.com|Homepage: ${{ env.urlLink }}|' ./build.py
-          sed -i -e "s|launchUrl(Uri.parse('https://rustdesk.com'));|launchUrl(Uri.parse('${{ env.urlLink }}'));|" ./flutter/lib/common.dart
-          sed -i -e "s|launchUrlString('https://rustdesk.com');|launchUrlString('${{ env.urlLink }}');|" ./flutter/lib/desktop/pages/desktop_setting_page.dart
-          sed -i -e "s|launchUrlString('https://rustdesk.com/privacy.html')|launchUrlString('${{ env.urlLink }}/privacy.html')|" ./flutter/lib/desktop/pages/desktop_setting_page.dart
-          sed -i -e "s|const url = 'https://rustdesk.com/';|const url = '${{ env.urlLink }}';|" ./flutter/lib/mobile/pages/settings_page.dart
-          sed -i -e "s|launchUrlString('https://rustdesk.com/privacy.html')|launchUrlString('${{ env.urlLink }}/privacy.html')|" ./flutter/lib/mobile/pages/settings_page.dart
-          sed -i -e "s|https://rustdesk.com/privacy.html|${{ env.urlLink }}/privacy.html|" ./flutter/lib/desktop/pages/install_page.dart
-
-      - name: change download link to custom
-        if: env.downloadLink != 'https://rustdesk.com/download'
-        continue-on-error: true
-        shell: bash
-        run: |
-          sed -i -e 's|https://rustdesk.com/download|${{ env.downloadLink }}|' ./flutter/lib/desktop/pages/desktop_home_page.dart
-          sed -i -e 's|https://rustdesk.com/download|${{ env.downloadLink }}|' ./flutter/lib/mobile/pages/connection_page.dart
-          sed -i -e 's|https://rustdesk.com/download|${{ env.downloadLink }}|' ./src/ui/index.tis
-
-      - name: fix connection delay
-        continue-on-error: true
-        if: ${{ env.delayFix == 'true' }}
-        shell: bash
-        run: |
-          # Skip the optional secure_tcp handshake to the rendezvous server.
-          # The open-source rustdesk-server never sends KeyExchange, so when an
-          # access_token is set (third-party API login) the client waits for
-          # READ_TIMEOUT and fails with:
-          # "Failed to secure tcp: deadline has elapsed: Please try later(0)".
-          # Matches DVForge's delay fix. Safe on 1.4.x-1.5.x/master: the only
-          # !key.is_empty() occurrences in client.rs are the two secure_tcp gates.
-          sed -i -e 's|!key.is_empty()|false|' ./src/client.rs
-          grep -n "key.is_empty()" ./src/client.rs || true
-
-      - name: use X for offline display instead of orange circle
-        if: env.xOffline == 'true'
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 5
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: bash
-          command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.py
-            python xoffline.py
-
-      - name: hide-cm
-        if: env.hidecm == 'true'
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 5
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: bash
-          command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/hidecm.diff
-            git apply hidecm.diff
-        
-      - name: removeNewVersionNotif
-        continue-on-error: true
-        if: env.removeNewVersionNotif == 'true'
-        run: | 
-          sed -i -e 's|updateUrl.isNotEmpty|false|' ./flutter/lib/desktop/pages/desktop_home_page.dart
-          #sed -i '/let (request, url) =/,/Ok(())/{/Ok(())/!d}' ./src/common.rs
-
-      - name: Restore bridge files
-        uses: actions/download-artifact@master
-        with:
-          name: bridge-artifact
-          path: ./
-
-      - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8 # no release tag; commit 2026-05-26
-        name: Build rustdesk
-        id: vcpkg
-        with:
-          arch: x86_64
-          distro: ubuntu18.04
-          githubToken: ${{ github.token }}
-          setup: |
-            ls -l "${PWD}"
-            ls -l /opt/artifacts/vcpkg/installed
-          dockerRunArgs: |
-            --volume "${PWD}:/workspace"
-            --volume "/opt/artifacts:/opt/artifacts"
-          shell: /bin/bash
-          install: |
-            apt-get update -y
-            echo -e "installing deps"
-            apt-get install -y \
-               build-essential \
-               clang \
-               cmake \
-               curl \
-               gcc \
-               git \
-               g++ \
-               imagemagick \
-               libayatana-appindicator3-dev \
-               libasound2-dev \
-               libclang-10-dev \
-               libgstreamer1.0-dev \
-               libgstreamer-plugins-base1.0-dev \
-               libgtk-3-dev \
-               libpulse-dev \
-               libva-dev \
-               libxcb-randr0-dev \
-               libxcb-shape0-dev \
-               libxcb-xfixes0-dev \
-               libxdo-dev \
-               libxfixes-dev \
-               llvm-10-dev \
-               nasm \
-               ninja-build \
-               pkg-config \
-               tree \
-               python3 \
-               rpm \
-               unzip \
-               wget \
-               xz-utils \
-               libssl-dev
-            # we have libopus compiled by us.
-            apt-get remove -y libopus-dev || true
-            # output devs
-            ls -l ./
-            tree -L 3 /opt/artifacts/vcpkg/installed
-          run: |
-            git config --global --add safe.directory "*"
-            pushd /opt
-            wget -O rust.tar.gz https://static.rust-lang.org/dist/rust-${{env.RUST_TOOLCHAIN_VERSION}}-x86_64-unknown-linux-gnu.tar.gz
-            tar -zxvf rust.tar.gz > /dev/null && rm rust.tar.gz
-            cd rust-${{env.RUST_TOOLCHAIN_VERSION}}-x86_64-unknown-linux-gnu && ./install.sh
-            rm -rf rust-${{env.RUST_TOOLCHAIN_VERSION}}-x86_64-unknown-linux-gnu
-            mkdir -p ~/.cargo/
-            echo """
-              [source.crates-io]
-              registry = 'https://github.com/rust-lang/crates.io-index'
-            """ > ~/.cargo/config
-            cat ~/.cargo/config
-            
-            # Start Cargo compilation with DRM features
-            pushd /workspace
-            export VCPKG_ROOT=/opt/artifacts/vcpkg
-            export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
-            export DRMTAP_ALLOW_UNPINNED=1
-            FEATURES=$(python3 ./build.py --flutter --drm --hwcodec --unix-file-copy-paste --print-features)
-            for want in drm drm-wake; do
-              case ",$FEATURES," in
-                *",$want,"*) ;;
-                *) echo "::error::build.py returned no '$want' feature: $FEATURES"; exit 1 ;;
-              esac
-            done
-
-            sed -ie "s|\(systemctl\s\+\S\+\s\){app_name}|\1${{ env.appname }}|g" src/platform/linux.rs
-            sed -ie 's|\({home}/{p}/{app_name0}2\?.toml\)|\\"\1\\"|g' src/platform/linux.rs
-            sed -ie 's|\(/root/{p}/\)|\\"\1\\"|g' src/platform/linux.rs
-
-            cargo build --locked --lib --features "$FEATURES" --release
-            rm -rf target/release/deps target/release/build
-            rm -rf ~/.cargo
-
-            # Setup Flutter
-            git config --global --add safe.directory "*"
-            export PATH=/opt/flutter/bin:$PATH
-            pushd /opt
-            wget https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
-            tar xf flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
-            flutter doctor -v
-
-            if [[ "3.24.5" == ${{ env.FLUTTER_VERSION }} ]]; then
-              pushd /opt/flutter
-              git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
-              popd
-            fi
-
-            # Build Flutter Bundle & Deb
-            pushd /workspace
-            mkdir -p output
-            chmod 777 output -R
-            export CARGO_INCREMENTAL=0
-            export DEB_ARCH=amd64
-            mkdir -p flutter/tmpdeb/usr/share/rustdesk
-            cp ./custom_.txt ./flutter/tmpdeb/usr/share/rustdesk/custom_.txt
-            # With a custom app name the launcher and bundle live in
-            # /usr/share/<appname>/, not /usr/share/rustdesk/. RustDesk reads
-            # custom_.txt from the executable's directory, so stage a copy
-            # there as well or every custom setting is ignored.
-            if [ "${{ env.appname }}" != "rustdesk" ]; then
-              mkdir -p "flutter/tmpdeb/usr/share/${{ env.appname }}"
-              cp ./custom_.txt "flutter/tmpdeb/usr/share/${{ env.appname }}/custom_.txt"
-            fi
-            if [[ "${{ env.logolink_url }}" != "false" ]]; then
-              wget -O ./flutter/assets/logo.png ${{ env.logolink_url }}/get_png?filename=${{ env.logolink_file }}"&"uuid=${{ env.logolink_uuid }}
-            fi
-            if [[ "${{ env.iconlink_url }}" != "false" ]]; then
-              mv ./flutter/assets/icon.svg ./flutter/assets/icon.svg.bak
-              convert ./res/icon.png ./flutter/assets/icon.svg
-              convert ./res/128x128.png -resize 200% ./flutter/assets/128x128@2x.png || true
-              cp ./flutter/assets/icon.svg ./res/scalable.svg
-              pushd ./flutter
-              flutter pub get
-              dart run flutter_launcher_icons
-              popd
-            fi
-
-            if [ "${{ env.appname }}" != "rustdesk" ]; then
-                sed -ie "s|\(cp .* \)tmpdeb/usr/share/rustdesk/files/systemd/|\1tmpdeb/usr/share/rustdesk/files/systemd/${{ env.appname }}.service|g" build.py
-                sed -ie "s|cp -r \(.\+\)\* \([^ ]\+\)/rustdesk|mv \1rustdesk \1${{ env.appname }}; cp -r \1\* \2/${{ env.appname }}|g" build.py
-                sed -ie "s|\(tmpdeb/[^ ]*\)rustdesk|\1${{ env.appname }}|g" build.py
-                # The rename above is greedy in \1, so it rewrites only the LAST
-                # "rustdesk" of each path and leaves build.py's globs pointing where the
-                # staging tree never exists. Three corrections, all confined to the drm
-                # code paths (assert_staged_binary_is_drm, measured_glibc_floor); the
-                # stock packaging path never executes those lines.
-                #
-                # 1. Directory component: the cp -r rename above stages into
-                #    tmpdeb/usr/share/<appname>/, but the globs kept usr/share/rustdesk/.
-                sed -ie "s|tmpdeb/usr/share/rustdesk/|tmpdeb/usr/share/${{ env.appname }}/|g" build.py
-                # 2. Library filename: build.py renames only the executable and copies the
-                #    bundle verbatim, so the cdylib stays librustdesk.so. The greedy sed
-                #    renamed it to lib<appname>.so, and that is the file carrying the drm
-                #    marker -- the thin Flutter launcher does not.
-                sed -ie "s|lib/lib${{ env.appname }}\.so|lib/librustdesk.so|g" build.py
-                # 3. libdrmtap must NOT be renamed: drmtap_dl.rs dlopens the absolute path
-                #    /usr/lib/rustdesk/libdrmtap.so.0, compiled into the binary and
-                #    rewritten by nothing here. Staging it under /usr/lib/<appname>/
-                #    packages and installs cleanly, then never loads on the user's machine.
-                sed -ie "s|tmpdeb/usr/lib/${{ env.appname }}|tmpdeb/usr/lib/rustdesk|g" build.py
-                sed -ie "s|Package: rustdesk|Package: ${{ env.appname }}|g" build.py
-                sed -ie "s|RustDesk|${{ env.appname }}|g" res/rustdesk.desktop
-                FILES=$(sed -ne "s~.*cp\s\(../\)\?\+\(.\+\.\(desktop\|service\)\)\s\+tmpdeb/.*~\2~p" build.py | sort | uniq)
-                FILES=$(echo -e "$FILES\n$(ls --color=never res/DEBIAN/*)")
-                for FILE in $(echo $FILES | sed "s/\n/ /g"); do
-                  sed -ie "s|rustdesk|${{ env.appname }}|g" $FILE
-                done
-                for file in "./res/rpm-flutter.spec" "./res/rpm-flutter-suse.spec"; do
-                  sed -ie "s|^\(URL:\s*\).*|\1${{ env.downloadLink }}|g" "$file"
-                  sed -ie "s|^\(Vendor:\s*\).*|\1${{ env.compname }}|g" "$file"
-                  sed -ie '/\${\?HBB}\?/!{/\(^Name:\|\/usr\|\/etc\|systemctl\)/s|rustdesk|${{ env.appname }}|g}' "$file"
-                  sed -ie '/\${\?HBB}\?/{/^install/s|\(\/usr\/.*\/\)rustdesk|\1${{ env.appname }}|g}' "$file"
-                  sed -ie '/\${\?HBB}\?/{/^mkdir/s|rustdesk|${{ env.appname }}|g}' "$file"
-                  for extension in ".desktop" "-link.desktop" ".service"; do
-                    sed -ie "/^%files$/i\mv %{buildroot}/usr/share/${{ env.appname }}/files/rustdesk$extension %{buildroot}/usr/share/${{ env.appname }}/files/${{ env.appname }}$extension" "$file"
-                    sed -ie "/^%files$/i\sed -ie 's|RustDesk|${{ env.appname }}|g' %{buildroot}/usr/share/${{ env.appname }}/files/${{ env.appname }}$extension" "$file"
-                    sed -ie "/^%files$/i\sed -ie 's|rustdesk|${{ env.appname }}|g' %{buildroot}/usr/share/${{ env.appname }}/files/${{ env.appname }}$extension" "$file"
-                  done
-                  sed -ie '/^%files$/i\\n' "$file"
-                done
-            fi
-
-            python3 ./build.py --flutter --drm --hwcodec --unix-file-copy-paste --skip-cargo
-            if [ "${{ env.appname }}" = "rustdesk" ]; then
-              expected_dir="usr/share/rustdesk"
-            else
-              expected_dir="usr/share/${{ env.appname }}"
-            fi
-            for name in *.deb; do
-              dpkg-deb -c "$name" | grep -q "$expected_dir/custom_.txt" || {
-                echo "::error::$name does not contain $expected_dir/custom_.txt"
-                exit 1
-              }
-              dpkg-deb -c "$name" | grep -q "$expected_dir/${{ env.appname }}" || {
-                echo "::error::$name does not contain $expected_dir/${{ env.appname }}"
-                exit 1
-              }
-              mv "$name" /workspace/output/"${{ env.filename }}-unattended-wayland-x86_64.deb"
-            done
-
-      - name: send file to rdgen server
-        if: ${{ env.rdgen == 'true' }}
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: bash
-          command: |
-            curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./output/${{ env.filename }}-unattended-wayland-x86_64.deb" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client
-
-      - name: send file to api server
-        if: ${{ env.rdgen == 'false' }}
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: bash
-          command: |
-            curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./output/${{ env.filename }}-unattended-wayland-x86_64.deb" ${{ env.apiServer }}/api/save_custom_client
-
-      - name: Upload deb
-        uses: actions/upload-artifact@master
-        if: ${{ env.UPLOAD_ARTIFACT == 'true' && env.DRM_SUPPORTED == 'true' }}
-        with:
-          name: ${{ env.filename }}-unattended-wayland-x86_64.deb
-          path: ./output/${{ env.filename }}-unattended-wayland-x86_64.deb
 
   build-appimage:
     name: Build appimage ${{ matrix.job.target }}

@@ -149,6 +149,17 @@ class GenerateForm(forms.Form):
     #Other
     removeWallpaper = forms.BooleanField(initial=True, required=False)
 
+    allowDrmCapture = forms.BooleanField(
+        label="Allow DRM screen capture (Linux/Wayland)",
+        initial=False,
+        required=False,
+        help_text=(
+            "RustDesk 1.5.4+ only. Forces allow-drm-capture=Y in the client, so "
+            "Wayland sessions skip the screen-sharing prompt and can capture "
+            "the login screen. Has no effect on builds without the DRM backend."
+        ),
+    )
+
     defaultManual = forms.CharField(widget=forms.Textarea, required=False)
     overrideManual = forms.CharField(widget=forms.Textarea, required=False)
 

@@ -128,6 +128,16 @@ class ThemeColorValidationTests(SimpleTestCase):
         self.assertEqual(errors, {})
         self.assertEqual(cleaned['verificationMethod'], 'use-both-passwords')
 
+    def test_api_accepts_allow_drm_capture(self):
+        cleaned, errors = validate_generate_params(
+            dict(self.base, allowDrmCapture=True))
+        self.assertEqual(errors, {})
+        self.assertTrue(cleaned['allowDrmCapture'])
+
+        cleaned, errors = validate_generate_params(dict(self.base))
+        self.assertEqual(errors, {})
+        self.assertFalse(cleaned['allowDrmCapture'])
+
 
 class VersionSourceTests(SimpleTestCase):
     """The version list is built from the official RustDesk releases."""
@@ -296,6 +306,7 @@ class GeneratorViewTests(TestCase):
                 'themeDorO': 'default',
                 'passApproveMode': 'password-click',
                 'permissionsType': 'custom',
+                'allowDrmCapture': 'on',
             }, HTTP_HOST='127.0.0.1')
 
         post.assert_called_once()
@@ -310,6 +321,7 @@ class GeneratorViewTests(TestCase):
             secrets = json.loads(zf.read('secrets.json'))
         custom = json.loads(base64.b64decode(secrets['custom']))
         self.assertEqual(custom['override-settings']['hide-powered-by-me'], 'Y')
+        self.assertEqual(custom['override-settings']['allow-drm-capture'], 'Y')
         self.assertEqual(
             custom['default-settings']['verification-method'],
             'use-both-passwords')

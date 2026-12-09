@@ -409,6 +409,16 @@ jobs:
             mv ./res/icon.png ./res/icon.png.bak
             mv ./res/tray-icon.ico ./res/tray-icon.ico.bak
             mv ./res/iconx.png ./res/icon.png
+            # flutter_launcher_icons 0.13.1 (package:image 4.x) throws a
+            # RangeError while decoding indexed-colour PNGs (issue #615), which
+            # simple logos often are. Normalise to 8-bit RGBA before any
+            # launcher icon is generated from it.
+            magick ./res/icon.png -background none -alpha on PNG32:./res/icon.rgba.png
+            Move-Item -Force ./res/icon.rgba.png ./res/icon.png
+            # flutter_launcher_icons also generates the macOS set from the stock
+            # res/mac-icon.png, which is an indexed PNG too.
+            magick ./res/mac-icon.png -background none -alpha on PNG32:./res/mac-icon.rgba.png
+            Move-Item -Force ./res/mac-icon.rgba.png ./res/mac-icon.png
             mv ./res/32x32.png ./res/32x32.png.bak
             mv ./res/64x64.png ./res/64x64.png.bak
             mv ./res/128x128.png ./res/128x128.png.bak

@@ -331,6 +331,16 @@ jobs:
             mv ./res/icon.png ./res/icon.png.bak
             mv ./res/tray-icon.ico ./res/tray-icon.ico.bak
             wget -T 30 -t 2 -O ./res/icon.png ${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}"&"uuid=${{ env.iconlink_uuid }}
+            # flutter_launcher_icons 0.13.1 (package:image 4.x) throws a
+            # RangeError while decoding indexed-colour PNGs (issue #615), which
+            # simple logos often are. Normalise to 8-bit RGBA before any
+            # launcher icon is generated from it.
+            convert ./res/icon.png -background none -alpha on PNG32:./res/icon.rgba.png
+            mv ./res/icon.rgba.png ./res/icon.png
+            # flutter_launcher_icons also generates the macOS set from the stock
+            # res/mac-icon.png, which is an indexed PNG too.
+            convert ./res/mac-icon.png -background none -alpha on PNG32:./res/mac-icon.rgba.png
+            mv ./res/mac-icon.rgba.png ./res/mac-icon.png
             mv ./res/32x32.png ./res/32x32.png.bak
             mv ./res/64x64.png ./res/64x64.png.bak
             mv ./res/128x128.png ./res/128x128.png.bak
@@ -351,7 +361,7 @@ jobs:
             # 0.14+ and rustdesk pins ^0.13.1, which silently ignores the key.)
             # 432px is the xxxhdpi foreground size flutter_launcher_icons
             # generates; working at that size avoids an upscaled, blurry icon.
-            convert ./res/icon.png -resize 288x288 -background none -gravity center -extent 432x432 ./res/icon_foreground.png
+            convert ./res/icon.png -resize 288x288 -background none -gravity center -extent 432x432 PNG32:./res/icon_foreground.png
             sed -i '/android: true/a \ \ adaptive_icon_background: "#ffffff"' ./flutter/pubspec.yaml
             sed -i '/adaptive_icon_background/a \ \ adaptive_icon_foreground: "../res/icon_foreground.png"' ./flutter/pubspec.yaml
             sed -i '/ic_launcher_background/d' ./flutter/android/app/src/main/res/values/colors.xml

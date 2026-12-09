@@ -149,6 +149,7 @@ def generate_custom_client(params, full_url):
     enableBlockingInput = params.get('enableBlockingInput', True)
     enableRemoteModi = params.get('enableRemoteModi', False)
     removeWallpaper = params.get('removeWallpaper', True)
+    allowDrmCapture = params.get('allowDrmCapture', False)
     defaultManual = params.get('defaultManual', '')
     overrideManual = params.get('overrideManual', '')
     enablePrinter = params.get('enablePrinter', True)
@@ -282,6 +283,11 @@ def generate_custom_client(params, full_url):
     override['approve-mode'] = 'password' if effective_hidecm else passApproveMode
     override['allow-hide-cm'] = 'Y' if effective_hidecm else 'N'
     override['allow-remove-wallpaper'] = 'Y' if removeWallpaper else 'N'
+    # Wayland DRM capture is compiled into 1.5.4+ Linux builds and stays off at
+    # runtime until allow-drm-capture is on.  override-settings also applies to
+    # machines that already saved a config with the option off.
+    if allowDrmCapture:
+        override['allow-drm-capture'] = 'Y'
     override['enable-remote-printer'] = 'Y' if enablePrinter else 'N'
     override['enable-camera'] = 'Y' if enableCamera else 'N'
     override['enable-terminal'] = 'Y' if enableTerminal else 'N'
@@ -528,7 +534,6 @@ def _expected_files_for_platform(filename, platform):
     elif platform == 'linux':
         return [
             f"{filename}-x86_64.deb",
-            f"{filename}-unattended-wayland-x86_64.deb",
             f"{filename}-x86_64.rpm",
             f"{filename}-suse-x86_64.rpm",
             f"{filename}-x86_64.pkg.tar.zst",
