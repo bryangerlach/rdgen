@@ -655,9 +655,8 @@
                 <label for="{{ form.version.id_for_label }}">Rustdesk Version:</label>
                 {{ form.version }}
                 {% if form.version.help_text %}
-                    <span class="help-text">{{ form.version.help_text }}</span>
+                    <div class="help-text" id="{{ form.version.auto_id }}_helptext">{{ form.version.help_text }}</div>
                 {% endif %}
-                <div class="help-text">{{ form.version.help_text }}</div>
                 <label for="{{ form.delayFix.id_for_label }}">{{ form.delayFix }} Fix connection delay when using third-party API</label>
             </div>
         </div>

@@ -4,6 +4,8 @@ import re
 from django import forms
 from PIL import Image
 
+from .versions import is_supported_version, latest_release_version, version_choices
+
 logger = logging.getLogger(__name__)
 
 # App/company names are interpolated into single/double-quoted bash sed
@@ -16,12 +18,39 @@ UNSAFE_NAME_CHARS = re.compile(r'[&\\|\'"$`\r\n]')
 # only ever forward a canonical #RRGGBB (blank means "stock RustDesk colour").
 HEX_COLOR_RE = re.compile(r'^#?[0-9A-Fa-f]{6}$')
 
+class VersionChoiceField(forms.ChoiceField):
+    """ChoiceField backed by the official RustDesk releases.
+
+    The choices are refreshed from GitHub, but validation accepts any release
+    tag of 1.5.0 or newer.  That keeps a submission valid when the lookup was
+    stale or unavailable while the page was open.
+    """
+
+    def valid_value(self, value):
+        return is_supported_version(value)
+
 class GenerateForm(forms.Form):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Choices are fetched (and cached) from the official releases so new
+        # versions show up without a code change. The default is the newest
+        # stable release, never a pre-release or master.
+        version_field = self.fields['version']
+        version_field.choices = version_choices()
+        version_field.initial = latest_release_version()
+
     sh_secret_field = forms.CharField(required=False)
     #Platform
     platform = forms.ChoiceField(choices=[('windows','Windows 64Bit'),('windows-x86','Windows 32Bit'),('linux','Linux'),('android','Android'),('macos','macOS')], initial='windows')
-    version = forms.ChoiceField(choices=[('master','nightly'),('1.5.4','1.5.4'),('1.5.3','1.5.3'),('1.5.1','1.5.1'),('1.5.0','1.5.0')], initial='1.5.4')
-    help_text="'master' is the development version (nightly build) with the latest features but may be less stable"
+    version = VersionChoiceField(
+        choices=[],
+        initial='',
+        help_text=(
+            "Versions come from the official RustDesk releases, and "
+            "pre-releases are marked. 'master' is the development version "
+            "(nightly build) with the latest features but may be less stable."
+        ),
+    )
     delayFix = forms.BooleanField(initial=True, required=False)
 
     #General

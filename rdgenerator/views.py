@@ -17,6 +17,7 @@ from django.db.models import Q
 from .forms import GenerateForm, HEX_COLOR_RE
 from .advanced_keys import ADVANCED_KEYS
 from .models import GithubRun
+from .versions import latest_release_version
 from PIL import Image
 from urllib.parse import quote
 
@@ -74,7 +75,7 @@ def generate_custom_client(params, full_url):
     user_secret = params.get('sh_secret_field', '')
     selfhosted = (_settings.SH_SECRET == user_secret)
     platform = params.get('platform', 'windows')
-    version = params.get('version', '1.5.4')
+    version = params.get('version') or latest_release_version()
     app_version = params.get('app_version', '')
     # app_version overrides the version string embedded in the built client
     # without changing the git tag that version selects. If left empty, the
