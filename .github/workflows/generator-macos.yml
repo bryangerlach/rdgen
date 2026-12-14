@@ -82,13 +82,6 @@ jobs:
             }
     env:
       STATUS_URL: "${{ secrets.GENURL }}/updategh"
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_ANALYTICS: 1
-      HOMEBREW_NO_INSTALL_CLEANUP: 1
-      HOMEBREW_NO_ENV_HINTS: 1
-      HOMEBREW_CURL_RETRIES: 5
-      HOMEBREW_API_DOMAIN: "https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api"
-      HOMEBREW_BOTTLE_DOMAIN: "https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles"
 
     steps:
       - name: Checkout Repository
@@ -152,41 +145,114 @@ jobs:
           curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
-            --update-url "${{ env.downloadLink }}/api/version/latest" \
+            --update-url "${{ env.downloadLink}}/api/version/latest" \
             --ed25519-public-key "${{ env.update_public_key }}"
 
-      - name: Clean Homebrew locks and configure curl retry
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$(brew --prefix)/var/homebrew" || true
-          rm -rf "$(brew --prefix)/var/homebrew/locks" /usr/local/var/homebrew/locks || true
-          cat >> ~/.curlrc <<'EOF'
-          retry = 5
-          retry-delay = 3
-          connect-timeout = 30
-          EOF
+      - name: Setup Python for icon processing
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
 
-      - name: Install imagemagick and potrace and nasm and and
+      - name: Install icon processing dependencies
         shell: bash
         run: |
-          set -euo pipefail
-          for i in 1 2 3; do
-            echo "==> brew install attempt ${i}/3"
-            mkdir -p "$(brew --prefix)/var/homebrew" || true
-            rm -rf "$(brew --prefix)/var/homebrew/locks" /usr/local/var/homebrew/locks || true
-            if brew install imagemagick potrace nasm cmake gcc wget ninja; then
-              echo "==> brew install succeeded"
-              break
-            fi
-            if [ "${i}" -eq 3 ]; then
-              echo "==> brew install failed after 3 attempts"
-              exit 1
-            fi
-            echo "==> brew install failed, retrying in 15 seconds..."
-            sleep 15
-          done
-          echo "$(brew --prefix imagemagick)/bin" >> $GITHUB_PATH
+          # Use potrace from Homebrew. ImageMagick and Homebrew NASM are not needed.
+          brew install potrace
+
+          # Install Pillow from a prebuilt Python wheel instead of Homebrew.
+          python -m pip install --disable-pip-version-check Pillow
+
+          # Helper for generating PNG, PBM, SVG, and macOS app icons.
+          cat > icon_tools.py <<'PYTHON'
+          from pathlib import Path
+          from PIL import Image, ImageOps
+          import shutil
+          import subprocess
+          import sys
+
+          def load_rgba(path):
+              with Image.open(path) as image:
+                  return image.convert("RGBA")
+
+          def resize_image(image, size):
+              return image.resize((size, size), Image.Resampling.LANCZOS)
+
+          def make_pbm(source, destination):
+              image = load_rgba(source)
+              background = Image.new("RGBA", image.size, (255, 255, 255, 255))
+              gray = Image.alpha_composite(background, image).convert("L")
+              width, height = gray.size
+              pixels = gray.load()
+              row_bytes = (width + 7) // 8
+              data = bytearray()
+
+              # PBM P4 format: a set bit represents a black pixel.
+              for y in range(height):
+                  row = bytearray(row_bytes)
+                  for x in range(width):
+                      if pixels[x, y] < 128:
+                          row[x // 8] |= 1 << (7 - (x % 8))
+                  data.extend(row)
+
+              with open(destination, "wb") as file:
+                  file.write(f"P4\n{width} {height}\n".encode("ascii"))
+                  file.write(data)
+
+          def prepare():
+              icon = load_rgba("./res/icon.png")
+              icon.save("./res/icon.png", format="PNG")
+
+              for size in (32, 64, 128):
+                  resize_image(icon, size).save(
+                      f"./res/{size}x{size}.png", format="PNG"
+                  )
+
+              icon.save("./flutter/assets/icon.png", format="PNG")
+              icon.save(
+                  "./rustdesk/data/flutter_assets/assets/icon.png",
+                  format="PNG"
+              )
+
+              make_pbm("./res/icon.png", "./temp_icon.pbm")
+              subprocess.run(
+                  ["potrace", "--svg", "-o", "./flutter/assets/icon.svg", "./temp_icon.pbm"],
+                  check=True
+              )
+              shutil.copy2(
+                  "./flutter/assets/icon.svg",
+                  "./rustdesk/data/flutter_assets/assets/icon.svg"
+              )
+              Path("./temp_icon.pbm").unlink(missing_ok=True)
+
+              app_icon_dir = Path(
+                  "./flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset"
+              )
+              for size in (16, 32, 64, 128, 256, 512, 1024):
+                  resize_image(icon, size).save(
+                      app_icon_dir / f"app_icon_{size}.png", format="PNG"
+                  )
+
+              resize_image(icon, 128).save("./res/mac-icon.png", format="PNG")
+
+              tray = resize_image(icon, 22).convert("RGB")
+              gray = ImageOps.grayscale(tray)
+              alpha = Image.new("L", gray.size, 255)
+              Image.merge("RGBA", (gray, gray, gray, alpha)).save(
+                  "./res/mac-tray-dark-x2.png", format="PNG"
+              )
+              light = ImageOps.invert(gray)
+              Image.merge("RGBA", (light, light, light, alpha)).save(
+                  "./res/mac-tray-light-x2.png", format="PNG"
+              )
+
+          if __name__ == "__main__":
+              if len(sys.argv) == 2 and sys.argv[1] == "prepare":
+                  prepare()
+              elif len(sys.argv) == 4 and sys.argv[1] == "pbm":
+                  make_pbm(sys.argv[2], sys.argv[3])
+              else:
+                  raise SystemExit("Usage: icon_tools.py prepare | pbm input output")
+          PYTHON
 
       - name: Update macOS Info.plist and settings
         continue-on-error: false
@@ -336,24 +402,14 @@ jobs:
           python themeColors.py
           
       - name: Install build runtime
-        shell: bash
         run: |
-          set -euo pipefail
-          for i in 1 2 3; do
-            echo "==> brew install runtime attempt ${i}/3"
-            mkdir -p "$(brew --prefix)/var/homebrew" || true
-            rm -rf "$(brew --prefix)/var/homebrew/locks" /usr/local/var/homebrew/locks || true
-            if brew install llvm create-dmg pkg-config; then
-              echo "==> brew install runtime succeeded"
-              break
-            fi
-            if [ "${i}" -eq 3 ]; then
-              echo "==> brew install runtime failed after 3 attempts"
-              exit 1
-            fi
-            echo "==> brew install runtime failed, retrying in 15 seconds..."
-            sleep 15
-          done
+          brew install llvm create-dmg
+          # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
+          if command -v pkg-config &>/dev/null; then
+              echo "pkg-config is already installed"
+          else
+              brew install pkg-config
+          fi
 
       - name: Install NASM
         run: |
@@ -361,7 +417,7 @@ jobs:
           # Do NOT use `brew install nasm` which installs NASM 3.x.
           # NASM 3.x is a complete rewrite with incompatible CLI options and removed features.
           # aom and other multimedia libraries require NASM 2.x for x86/x86_64 assembly.
-          wget --tries=5 --timeout=30 --waitretry=5 https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           unzip nasm-2.16.03-macosx.zip
           sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
           nasm --version
@@ -415,13 +471,6 @@ jobs:
             "${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}&uuid=${{ env.iconlink_uuid }}" \
             -o ./res/icon.png || wget --no-check-certificate -O ./res/icon.png "${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}&uuid=${{ env.iconlink_uuid }}"
 
-          # flutter_launcher_icons 0.13.1 (package:image 4.x) throws a
-          # RangeError while decoding indexed-colour PNGs (issue #615), which
-          # simple logos often are. Normalise to 8-bit RGBA before any launcher
-          # icon is generated from it.
-          magick ./res/icon.png -background none -alpha on PNG32:./res/icon.rgba.png
-          mv ./res/icon.rgba.png ./res/icon.png
-
           # Backup existing files (if they exist)
           [ -f "./res/32x32.png" ] && mv ./res/32x32.png ./res/32x32.png.bak
           [ -f "./res/64x64.png" ] && mv ./res/64x64.png ./res/64x64.png.bak
@@ -430,41 +479,9 @@ jobs:
           [ -f "./flutter/assets/icon.png" ] && mv ./flutter/assets/icon.png ./flutter/assets/icon.png.bak
           [ -f "./flutter/assets/icon.svg" ] && mv ./flutter/assets/icon.svg ./flutter/assets/icon.svg.bak
           [ -f "./rustdesk/data/flutter_assets/assets/icon.svg" ] && mv ./rustdesk/data/flutter_assets/assets/icon.svg ./rustdesk/data/flutter_assets/assets/icon.svg.bak
-            
-          # Create standard app icons
-          magick ./res/icon.png -resize 32x32 ./res/32x32.png
-          magick ./res/icon.png -resize 64x64 ./res/64x64.png
-          magick ./res/icon.png -resize 128x128 ./res/128x128.png
-          
-          # Copy icon to Flutter assets
-          cp ./res/icon.png ./flutter/assets/icon.png
-          cp ./res/icon.png ./rustdesk/data/flutter_assets/assets/icon.png
-          
-          # Convert PNG to SVG using potrace
-          magick ./res/icon.png -flatten ./temp_icon.pbm
-          potrace --svg -o ./flutter/assets/icon.svg ./temp_icon.pbm
-          cp ./flutter/assets/icon.svg ./rustdesk/data/flutter_assets/assets/icon.svg
-          rm ./temp_icon.pbm
-          
-          # Create macOS app icons
-          magick ./res/icon.png -resize 16x16 "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_16.png"
-          magick ./res/icon.png -resize 32x32 "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_32.png"
-          magick ./res/icon.png -resize 64x64 "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_64.png"
-          magick ./res/icon.png -resize 128x128 "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_128.png"
-          magick ./res/icon.png -resize 256x256 "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png"
-          magick ./res/icon.png -resize 512x512 "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_512.png"
-          magick ./res/icon.png -resize 1024x1024 "flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png"
 
-          # Create macOS specific icons
-          # PNG32: keeps this truecolor RGBA: flutter_launcher_icons 0.13.1
-          # crashes on indexed PNGs, and ImageMagick writes a palette by default.
-          magick ./res/icon.png -resize 128x128 PNG32:./res/mac-icon.png
-          
-          # Create dark mode tray icon (optimized for macOS menu bar)
-          magick ./res/icon.png -resize 22x22 -colorspace gray -alpha set -background none -channel A -evaluate set 100% ./res/mac-tray-dark-x2.png
-          
-          # Create light mode tray icon (optimized for macOS menu bar)
-          magick ./res/icon.png -resize 22x22 -negate -colorspace gray -alpha set -background none -channel A -evaluate set 100% ./res/mac-tray-light-x2.png
+          # Generate icons with Pillow instead of ImageMagick.
+          python3 ./icon_tools.py prepare
 
           # Create AppIcon.icns (macOS native icon format)
           mkdir -p ./iconset.iconset
@@ -654,30 +671,11 @@ jobs:
         shell: bash
         run: |
           pushd /tmp
-          wget --tries=5 --timeout=30 --waitretry=5 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.22.0/apple-codesign-0.22.0-macos-universal.tar.gz
+          wget https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.22.0/apple-codesign-0.22.0-macos-universal.tar.gz
           tar -zxvf apple-codesign-0.22.0-macos-universal.tar.gz
           mv apple-codesign-0.22.0-macos-universal/rcodesign /usr/local/bin
           popd
 
-      - name: Install build runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          for i in 1 2 3; do
-            echo "==> brew install runtime attempt ${i}/3"
-            mkdir -p "$(brew --prefix)/var/homebrew" || true
-            rm -rf "$(brew --prefix)/var/homebrew/locks" /usr/local/var/homebrew/locks || true
-            if brew install llvm create-dmg nasm cmake gcc wget ninja pkg-config; then
-              echo "==> brew install runtime succeeded"
-              break
-            fi
-            if [ "${i}" -eq 3 ]; then
-              echo "==> brew install runtime failed after 3 attempts"
-              exit 1
-            fi
-            echo "==> brew install runtime failed, retrying in 15 seconds..."
-            sleep 15
-          done
   
       - name: Show version information (Rust, cargo, Clang)
         shell: bash
@@ -696,12 +694,13 @@ jobs:
         run: |
           ASSETS_DIR="build/macos/Build/Products/Release/RustDesk.app/Contents/Frameworks/App.framework/Versions/Current/Resources/flutter_assets/assets"
           mkdir -p "$ASSETS_DIR"
+
           if [ -f "$ASSETS_DIR/icon.svg" ]; then
             mv "$ASSETS_DIR/icon.svg" "$ASSETS_DIR/icon.svg.bak"
           fi
-          # First convert PNG to PBM (bitmap)
-          magick convert ./res/icon.png ./temp_icon.pbm
-          # Then use potrace to convert to SVG
+
+          # Convert PNG to PBM with Pillow, then PBM to SVG with potrace.
+          python3 ./icon_tools.py pbm ./res/icon.png ./temp_icon.pbm
           potrace --svg -o "$ASSETS_DIR/icon.svg" ./temp_icon.pbm
           rm ./temp_icon.pbm
 
