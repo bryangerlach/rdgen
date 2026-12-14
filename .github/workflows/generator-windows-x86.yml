@@ -434,6 +434,32 @@ jobs:
           sed -i -e 's|{software_update_url ? <UpdateMe /> : ""}||' ./src/ui/index.tis
           #sed -i '/let (request, url) =/,/Ok(())/{/Ok(())/!d}' ./src/common.rs
 
+      - name: Fix Sciter Python encoding
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("res/inline-sciter.py")
+
+          if not p.exists():
+              raise FileNotFoundError(f"{p} not found")
+
+          s = p.read_text(encoding="utf-8")
+
+          old = "open('src/ui/index.tis').read()"
+          new = "open('src/ui/index.tis', encoding='utf-8').read()"
+
+          if old in s:
+              s = s.replace(old, new)
+              p.write_text(s, encoding="utf-8")
+              print("Sciter encoding fix applied.")
+          elif new in s:
+              print("Sciter encoding fix already exists.")
+          else:
+              raise RuntimeError("Target code not found in inline-sciter.py")
+          PY
+
       - name: Build rustdesk
         id: build
         shell: bash
