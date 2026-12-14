@@ -148,11 +148,25 @@ jobs:
             --update-url "${{ env.downloadLink}}/api/version/latest" \
             --ed25519-public-key "${{ env.update_public_key }}"
 
-      - name: Install imagemagick and potrace and nasm and and
+      - name: Install imagemagick and build dependencies
         shell: bash
         run: |
-          brew install imagemagick potrace nasm cmake gcc wget ninja
-          echo "$(brew --prefix imagemagick)/bin" >> $GITHUB_PATH
+          brew install imagemagick potrace cmake gcc wget ninja || {
+            echo "Homebrew install failed. Checking Python 3.15 link conflict..."
+
+            if brew list --versions python@3.15 >/dev/null 2>&1; then
+              echo "Python 3.15 is installed. Fixing Homebrew links..."
+              brew link --overwrite python@3.15
+
+              echo "Retrying dependency installation..."
+              brew install imagemagick potrace cmake gcc wget ninja
+            else
+              echo "Python 3.15 was not found. This is another Homebrew error."
+              exit 1
+            fi
+          }
+
+          echo "$(brew --prefix imagemagick)/bin" >> "$GITHUB_PATH"
 
       - name: Update macOS Info.plist and settings
         continue-on-error: false
@@ -614,16 +628,6 @@ jobs:
           tar -zxvf apple-codesign-0.22.0-macos-universal.tar.gz
           mv apple-codesign-0.22.0-macos-universal/rcodesign /usr/local/bin
           popd
-
-      - name: Install build runtime
-        run: |
-          brew install llvm create-dmg nasm cmake gcc wget ninja
-          # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
-          if command -v pkg-config &>/dev/null; then
-              echo "pkg-config is already installed"
-          else
-              brew install pkg-config
-          fi
   
       - name: Show version information (Rust, cargo, Clang)
         shell: bash
