@@ -82,6 +82,13 @@ jobs:
             }
     env:
       STATUS_URL: "${{ secrets.GENURL }}/updategh"
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_ANALYTICS: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+      HOMEBREW_CURL_RETRIES: 5
+      HOMEBREW_API_DOMAIN: "https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api"
+      HOMEBREW_BOTTLE_DOMAIN: "https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles"
 
     steps:
       - name: Checkout Repository
@@ -145,28 +152,41 @@ jobs:
           curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
-            --update-url "${{ env.downloadLink}}/api/version/latest" \
+            --update-url "${{ env.downloadLink }}/api/version/latest" \
             --ed25519-public-key "${{ env.update_public_key }}"
 
-      - name: Install imagemagick and build dependencies
+      - name: Clean Homebrew locks and configure curl retry
         shell: bash
         run: |
-          brew install imagemagick potrace cmake gcc wget ninja || {
-            echo "Homebrew install failed. Checking Python 3.15 link conflict..."
+          set -euo pipefail
+          mkdir -p "$(brew --prefix)/var/homebrew" || true
+          rm -rf "$(brew --prefix)/var/homebrew/locks" /usr/local/var/homebrew/locks || true
+          cat >> ~/.curlrc <<'EOF'
+          retry = 5
+          retry-delay = 3
+          connect-timeout = 30
+          EOF
 
-            if brew list --versions python@3.15 >/dev/null 2>&1; then
-              echo "Python 3.15 is installed. Fixing Homebrew links..."
-              brew link --overwrite python@3.15
-
-              echo "Retrying dependency installation..."
-              brew install imagemagick potrace cmake gcc wget ninja
-            else
-              echo "Python 3.15 was not found. This is another Homebrew error."
+      - name: Install imagemagick and potrace and nasm and and
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            echo "==> brew install attempt ${i}/3"
+            mkdir -p "$(brew --prefix)/var/homebrew" || true
+            rm -rf "$(brew --prefix)/var/homebrew/locks" /usr/local/var/homebrew/locks || true
+            if brew install imagemagick potrace nasm cmake gcc wget ninja; then
+              echo "==> brew install succeeded"
+              break
+            fi
+            if [ "${i}" -eq 3 ]; then
+              echo "==> brew install failed after 3 attempts"
               exit 1
             fi
-          }
-
-          echo "$(brew --prefix imagemagick)/bin" >> "$GITHUB_PATH"
+            echo "==> brew install failed, retrying in 15 seconds..."
+            sleep 15
+          done
+          echo "$(brew --prefix imagemagick)/bin" >> $GITHUB_PATH
 
       - name: Update macOS Info.plist and settings
         continue-on-error: false
@@ -316,14 +336,24 @@ jobs:
           python themeColors.py
           
       - name: Install build runtime
+        shell: bash
         run: |
-          brew install llvm create-dmg
-          # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
-          if command -v pkg-config &>/dev/null; then
-              echo "pkg-config is already installed"
-          else
-              brew install pkg-config
-          fi
+          set -euo pipefail
+          for i in 1 2 3; do
+            echo "==> brew install runtime attempt ${i}/3"
+            mkdir -p "$(brew --prefix)/var/homebrew" || true
+            rm -rf "$(brew --prefix)/var/homebrew/locks" /usr/local/var/homebrew/locks || true
+            if brew install llvm create-dmg pkg-config; then
+              echo "==> brew install runtime succeeded"
+              break
+            fi
+            if [ "${i}" -eq 3 ]; then
+              echo "==> brew install runtime failed after 3 attempts"
+              exit 1
+            fi
+            echo "==> brew install runtime failed, retrying in 15 seconds..."
+            sleep 15
+          done
 
       - name: Install NASM
         run: |
@@ -331,7 +361,7 @@ jobs:
           # Do NOT use `brew install nasm` which installs NASM 3.x.
           # NASM 3.x is a complete rewrite with incompatible CLI options and removed features.
           # aom and other multimedia libraries require NASM 2.x for x86/x86_64 assembly.
-          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          wget --tries=5 --timeout=30 --waitretry=5 https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           unzip nasm-2.16.03-macosx.zip
           sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
           nasm --version
@@ -624,10 +654,30 @@ jobs:
         shell: bash
         run: |
           pushd /tmp
-          wget https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.22.0/apple-codesign-0.22.0-macos-universal.tar.gz
+          wget --tries=5 --timeout=30 --waitretry=5 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.22.0/apple-codesign-0.22.0-macos-universal.tar.gz
           tar -zxvf apple-codesign-0.22.0-macos-universal.tar.gz
           mv apple-codesign-0.22.0-macos-universal/rcodesign /usr/local/bin
           popd
+
+      - name: Install build runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            echo "==> brew install runtime attempt ${i}/3"
+            mkdir -p "$(brew --prefix)/var/homebrew" || true
+            rm -rf "$(brew --prefix)/var/homebrew/locks" /usr/local/var/homebrew/locks || true
+            if brew install llvm create-dmg nasm cmake gcc wget ninja pkg-config; then
+              echo "==> brew install runtime succeeded"
+              break
+            fi
+            if [ "${i}" -eq 3 ]; then
+              echo "==> brew install runtime failed after 3 attempts"
+              exit 1
+            fi
+            echo "==> brew install runtime failed, retrying in 15 seconds..."
+            sleep 15
+          done
   
       - name: Show version information (Rust, cargo, Clang)
         shell: bash
