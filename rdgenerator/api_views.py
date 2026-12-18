@@ -241,7 +241,7 @@ def api_generate(request):
                     break
     if override_version is None and isinstance(data, dict):
         for key, value in data.items():
-            if key == 'version':
+            if key in ('version', 'app_version'):
                 continue
             if not is_supported_version(value):
                 continue
