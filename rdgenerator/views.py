@@ -510,15 +510,7 @@ def generator_view(request):
         form = GenerateForm(request.POST, request.FILES)
         if form.is_valid():
             params = form.cleaned_data
-<<<<<<< HEAD
-            # GENURL is the base URL the GitHub runners call back on. It may
-            # carry a secret path prefix so the unauthenticated callback routes
-            # can bypass the reverse proxy's basic auth. Fall back to the
-            # request host when GENURL is unset.
-            full_url = _settings.GENURL.rstrip("/") if _settings.GENURL else f"{_settings.PROTOCOL}://{request.get_host()}"
-=======
             full_url = get_full_url(request)
->>>>>>> b821812308f97179b33305caf10f0fa8fd82881b
             result = generate_custom_client(params, full_url)
             if result['success']:
                 return render(request, 'waiting.html', {
@@ -641,19 +633,11 @@ def download(request):
 def get_png(request):
     filename = request.GET['filename']
     uuid = request.GET['uuid']
-<<<<<<< HEAD
-    #filename = filename+".exe"
-    file_path = os.path.abspath(os.path.join('png', uuid, filename))
-    base_dir = os.path.abspath('png')
-    if not file_path.startswith(base_dir + os.sep):
-        return HttpResponseForbidden("Invalid filename")
-    if not os.path.isfile(file_path):
-        return HttpResponseNotFound("No such image")
-=======
     if not _safe_parts(uuid, filename):
         return HttpResponseForbidden("Invalid filename")
     file_path = os.path.join('png',uuid,filename)
->>>>>>> b821812308f97179b33305caf10f0fa8fd82881b
+    if not os.path.isfile(file_path):
+        return HttpResponseNotFound("No such image")
     with open(file_path, 'rb') as file:
         response = HttpResponse(file, headers={
             'Content-Type': 'application/vnd.microsoft.portable-executable',

@@ -275,11 +275,7 @@ def api_generate(request):
         }, status=400)
 
     # Build full_url the same way as generator_view
-<<<<<<< HEAD
-    full_url = _settings.GENURL.rstrip("/") if _settings.GENURL else f"{_settings.PROTOCOL}://{request.get_host()}"
-=======
     full_url = get_full_url(request)
->>>>>>> b821812308f97179b33305caf10f0fa8fd82881b
 
     result = generate_custom_client(cleaned, full_url)
 
